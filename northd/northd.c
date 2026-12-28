@@ -1047,11 +1047,25 @@ is_cr_port(const struct ovn_port *op)
  * requested chassis a remote chassis, i.e., if 'op' is a transit router
  * port. */
 static bool
-is_transit_router_port(struct ovn_port *op)
+is_transit_router_port(const struct ovn_port *op)
 {
     return op->nbrp &&
            op->sb->chassis &&
            smap_get_bool(&op->sb->chassis->other_config, "is-remote", false);
+}
+
+/* A remote transit-router port is a logical inport only on the chassis that
+ * owns it.  On that chassis the corresponding TR position is a local patch
+ * port, so the remote port's inport-keyed flows must not be installed on any
+ * other chassis.  The predicate also keeps the flow's port-binding
+ * dependency, which makes a chassis move reprocess it. */
+static void
+add_tr_port_chassis_resident_check(const struct ovn_port *op,
+                                   struct ds *match)
+{
+    if (is_transit_router_port(op)) {
+        ds_put_format(match, " && is_chassis_resident(%s)", op->json_key);
+    }
 }
 
 static bool
@@ -13551,6 +13565,10 @@ add_route(struct lflow_table *lflows, const struct ovn_datapath *od,
 
     if (op_inport) {
         ds_put_format(&match, "inport == %s && ", op_inport->json_key);
+        if (is_transit_router_port(op_inport)) {
+            ds_put_format(&match, "is_chassis_resident(%s) && ",
+                          op_inport->json_key);
+        }
     }
     if (rtb_id || source == ROUTE_SOURCE_STATIC ||
         source == ROUTE_SOURCE_LEARNED) {
@@ -14623,6 +14641,10 @@ build_lrouter_arp_flow(const struct ovn_datapath *od, struct ovn_port *op,
 
     if (op) {
         ds_put_format(&match, "inport == %s && ", op->json_key);
+        if (is_transit_router_port(op)) {
+            ds_put_format(&match, "is_chassis_resident(%s) && ",
+                          op->json_key);
+        }
     }
 
     ds_put_format(&match, "arp.op == 1 && arp.tpa == %s", ip_address);
@@ -14672,6 +14694,10 @@ build_lrouter_nd_flow(const struct ovn_datapath *od, struct ovn_port *op,
 
     if (op) {
         ds_put_format(&match, "inport == %s && ", op->json_key);
+        if (is_transit_router_port(op)) {
+            ds_put_format(&match, "is_chassis_resident(%s) && ",
+                          op->json_key);
+        }
     }
 
     if (sn_ip_address) {
@@ -15320,6 +15346,7 @@ build_adm_ctrl_flows_for_lrouter_port(
      */
     ds_clear(match);
     ds_put_format(match, "eth.mcast && inport == %s", op->json_key);
+    add_tr_port_chassis_resident_check(op, match);
     ds_clear(actions);
     ds_put_format(actions, REG_INPORT_ETH_ADDR " = %s; next;",
                   op->lrp_networks.ea_s);
@@ -15337,6 +15364,7 @@ build_adm_ctrl_flows_for_lrouter_port(
         ds_put_format(match, "%s", op->lrp_networks.ea_s);
     }
     ds_put_format(match, " && inport == %s", op->json_key);
+    add_tr_port_chassis_resident_check(op, match);
     if (consider_l3dgw_port_is_centralized(op)) {
         ds_put_format(match, " && is_chassis_resident(%s)",
                       op->cr_port->json_key);
@@ -15533,6 +15561,7 @@ build_neigh_learning_flows_for_lrouter_port(
                 ds_put_format(match, " && is_chassis_resident(%s)",
                               op->cr_port->json_key);
             }
+            add_tr_port_chassis_resident_check(op, match);
             const char *actions_s = REGBIT_LOOKUP_NEIGHBOR_RESULT
                               " = lookup_arp(inport, arp.spa, arp.sha); "
                               REGBIT_LOOKUP_NEIGHBOR_IP_RESULT" = 1;"
@@ -15551,6 +15580,7 @@ build_neigh_learning_flows_for_lrouter_port(
             ds_put_format(match, " && is_chassis_resident(%s)",
                           op->cr_port->json_key);
         }
+        add_tr_port_chassis_resident_check(op, match);
         ds_clear(actions);
         ds_put_format(actions, REGBIT_LOOKUP_NEIGHBOR_RESULT
                       " = lookup_arp(inport, arp.spa, arp.sha); %snext;",
@@ -15584,6 +15614,7 @@ build_neigh_learning_flows_for_lrouter_port(
                 ds_put_format(match, " && is_chassis_resident(%s)",
                               op->cr_port->json_key);
             }
+            add_tr_port_chassis_resident_check(op, match);
             const char *actions_s = REGBIT_LOOKUP_NEIGHBOR_RESULT
                               " = lookup_nd(inport, ip6.src, nd.sll); "
                               REGBIT_LOOKUP_NEIGHBOR_IP_RESULT" = 1;"
@@ -15602,6 +15633,7 @@ build_neigh_learning_flows_for_lrouter_port(
             ds_put_format(match, " && is_chassis_resident(%s)",
                           op->cr_port->json_key);
         }
+        add_tr_port_chassis_resident_check(op, match);
         ds_clear(actions);
         ds_put_format(actions, REGBIT_LOOKUP_NEIGHBOR_RESULT
                       " = lookup_nd(inport, ip6.src, nd.sll); %snext;",
@@ -17617,6 +17649,7 @@ build_lrouter_ipv4_default_ttl_expired_flows(
             ds_put_format(match, " && is_chassis_resident(%s)",
                           op->cr_port->json_key);
         }
+        add_tr_port_chassis_resident_check(op, match);
 
         ds_put_format(actions,
                       "icmp4 {"
@@ -17649,6 +17682,7 @@ build_lrouter_ipv4_default_ttl_expired_flows(
         ds_put_format(match, " && is_chassis_resident(%s)",
                       op->cr_port->json_key);
     }
+    add_tr_port_chassis_resident_check(op, match);
     ds_put_format(actions,
                   "icmp4 {"
                   "eth.dst = eth.src; eth.src = %s; "
@@ -17694,6 +17728,7 @@ build_lrouter_ipv6_default_ttl_expired_flows(
             ds_put_format(match, " && is_chassis_resident(%s)",
                           op->cr_port->json_key);
         }
+        add_tr_port_chassis_resident_check(op, match);
         ds_put_format(actions,
                       "icmp6 {"
                       "eth.dst = eth.src; eth.src = %s; "
@@ -17725,6 +17760,7 @@ build_lrouter_ipv6_default_ttl_expired_flows(
         ds_put_format(match, " && is_chassis_resident(%s)",
                       op->cr_port->json_key);
     }
+    add_tr_port_chassis_resident_check(op, match);
     ds_put_format(actions,
                   "icmp6 {"
                   "eth.dst = eth.src; eth.src = %s; "
