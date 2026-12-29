@@ -4885,7 +4885,6 @@ lflow_output_template_vars_handler(
  * flow-based tunnels alone don't affect logical flows. */
 static enum engine_input_handler_result
 lflow_output_non_vif_data_handler(
-    const struct engine_context *eng_ctx OVS_UNUSED,
     struct engine_node *node, void *data OVS_UNUSED)
 {
     struct ed_type_non_vif_data *non_vif_data =
