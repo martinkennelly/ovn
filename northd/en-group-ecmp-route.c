@@ -603,6 +603,19 @@ ecmp_group_has_symmetric_reply(struct ecmp_groups_node *eg)
     return false;
 }
 
+bool
+group_ecmp_datapath_has_symmetric_reply(
+        const struct group_ecmp_datapath *gn)
+{
+    struct ecmp_groups_node *eg;
+    HMAP_FOR_EACH (eg, hmap_node, &gn->ecmp_groups) {
+        if (ecmp_group_has_symmetric_reply(eg)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void
 add_route(struct group_ecmp_datapath *gn, const struct parsed_route *pr)
 {

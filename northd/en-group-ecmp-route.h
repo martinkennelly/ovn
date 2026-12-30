@@ -112,4 +112,7 @@ struct group_ecmp_datapath *group_ecmp_datapath_lookup(
     const struct group_ecmp_route_data *data,
     const struct ovn_datapath *od);
 
+bool group_ecmp_datapath_has_symmetric_reply(
+    const struct group_ecmp_datapath *gn);
+
 #endif /* EN_GROUP_ECMP_ROUTE_H */

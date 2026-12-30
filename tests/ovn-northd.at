@@ -8470,10 +8470,62 @@ AT_CHECK([grep -e "(lr_in_ip_routing   ).*3.3.0.0" lr0flows | ovn_strip_ecmp_ids
   table=??(lr_in_ip_routing   ), priority=1745 , match=(reg7 == 0 && ip4.dst == 3.3.0.0/16 && udp), action=(ip.ttl--; flags.loopback = 1; reg8[[0..15]] = <gid>; reg8[[16..31]] = select(values=(<mid>, <mid>); hash_fields="ip_dst,ip_proto,ip_src,udp_dst,udp_src");)
 ])
 
+dnl Only non-symmetric routes remain, so no stateful commit flow is needed.
 AT_CHECK([grep -e "lr_in_ecmp_stateful_egr" lr0flows | ovn_strip_lflows], [0], [dnl
   table=??(lr_in_ecmp_stateful_egr), priority=0    , match=(1), action=(output;)
-  table=??(lr_in_ecmp_stateful_egr), priority=100  , match=(reg9[[10]] == 1 && ip && outport == "lr0-public"), action=(ct_commit { ct_label.ecmp_reply_eth = eth.dst; ct_mark.ecmp_reply_port = 1;}; output;)
 ])
+
+OVN_CLEANUP_NORTHD
+AT_CLEANUP
+])
+
+OVN_FOR_EACH_NORTHD_NO_HV([
+AT_SETUP([ovn -- ECMP stateful egress commit flow lifecycle])
+AT_KEYWORDS([ecmp])
+ovn_start
+
+check ovn-nbctl lr-add lr0 \
+    -- lrp-add lr0 lr0-sw0 00:00:00:00:01:01 10.0.1.1/24 fd00:1::1/64 \
+    -- lrp-add lr0 lr0-sw1 00:00:00:00:02:01 10.0.2.1/24 fd00:2::1/64
+check ovn-nbctl --wait=sb sync
+
+check_ecmp_stateful_flows() {
+    expected_commit_flows=$1
+    check ovn-nbctl --wait=sb sync
+    ovn-sbctl dump-flows lr0 > lr0flows
+    actual_commit_flows=$(awk '/lr_in_ecmp_stateful_egr/ && /priority=100/ {n++} END {print n+0}' lr0flows)
+    actual_default_flows=$(awk '/lr_in_ecmp_stateful_egr/ && /priority=0/ {n++} END {print n+0}' lr0flows)
+    AT_CHECK([test "$actual_commit_flows" -eq "$expected_commit_flows"])
+    AT_CHECK([test "$actual_default_flows" -eq 1])
+}
+
+dnl A router without routes has only the priority-0 default flow.
+check_ecmp_stateful_flows 0
+CHECK_NO_CHANGE_AFTER_RECOMPUTE
+
+dnl The first symmetric route adds one commit flow per LRP.
+check ovn-nbctl --wait=sb --ecmp-symmetric-reply \
+    lr-route-add lr0 10.10.0.0/24 10.0.1.2
+check_ecmp_stateful_flows 2
+AT_CHECK([grep lr_in_ecmp_stateful_egr lr0flows | grep 'priority=100' | grep -q 'outport == "lr0-sw0"'])
+AT_CHECK([grep lr_in_ecmp_stateful_egr lr0flows | grep 'priority=100' | grep -q 'outport == "lr0-sw1"'])
+CHECK_NO_CHANGE_AFTER_RECOMPUTE
+
+dnl A non-symmetric route does not change the commit flows.
+check ovn-nbctl --wait=sb lr-route-add lr0 10.20.0.0/24 10.0.2.2
+check_ecmp_stateful_flows 2
+CHECK_NO_CHANGE_AFTER_RECOMPUTE
+
+dnl Removing the last symmetric route removes the commit flows even though
+dnl a non-symmetric route remains.
+check ovn-nbctl --wait=sb lr-route-del lr0 10.10.0.0/24 10.0.1.2
+check_ecmp_stateful_flows 0
+CHECK_NO_CHANGE_AFTER_RECOMPUTE
+
+dnl Removing the final route also leaves the priority-0 default flow intact.
+check ovn-nbctl --wait=sb lr-route-del lr0 10.20.0.0/24 10.0.2.2
+check_ecmp_stateful_flows 0
+CHECK_NO_CHANGE_AFTER_RECOMPUTE
 
 OVN_CLEANUP_NORTHD
 AT_CLEANUP

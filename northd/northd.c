@@ -15947,6 +15947,12 @@ build_default_route_flows_for_lrouter(
 
 }
 
+static void
+build_ecmp_stateful_egr_flows_for_lrouter_port(
+    struct ovn_port *op, struct lflow_table *lflows,
+    struct ds *match,  struct ds *actions,
+    struct lflow_ref *lflow_ref);
+
 void
 build_route_data_flows_for_lrouter(
         const struct ovn_datapath *od, struct lflow_table *lflows,
@@ -15975,6 +15981,20 @@ build_route_data_flows_for_lrouter(
     HMAP_FOR_EACH (ur, hmap_node, &route_node->unique_routes) {
         build_route_flow(lflows, od, ur->route, bfd_ports,
                          route_node->lflow_ref);
+    }
+
+    if (group_ecmp_datapath_has_symmetric_reply(route_node)) {
+        struct ds match = DS_EMPTY_INITIALIZER;
+        struct ds actions = DS_EMPTY_INITIALIZER;
+        struct ovn_port *op;
+
+        HMAP_FOR_EACH (op, dp_node, &od->ports) {
+            build_ecmp_stateful_egr_flows_for_lrouter_port(
+                op, lflows, &match, &actions, route_node->lflow_ref);
+        }
+
+        ds_destroy(&match);
+        ds_destroy(&actions);
     }
 }
 
@@ -20964,10 +20984,6 @@ build_lswitch_and_lrouter_iterate_by_lrp(struct ovn_port *op,
     build_lrouter_routing_protocol_redirect(op, lsi->lflows, &lsi->match,
                                             &lsi->actions, op->lflow_ref,
                                             lsi->ls_ports, lsi->bfd_ports);
-    build_ecmp_stateful_egr_flows_for_lrouter_port(op, lsi->lflows,
-                                                   &lsi->match,
-                                                   &lsi->actions,
-                                                   op->lflow_ref);
 }
 
 static void *
