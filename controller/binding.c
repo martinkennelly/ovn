@@ -2802,8 +2802,7 @@ handle_new_local_datapaths(struct binding_ctx_in *b_ctx_in,
                            struct binding_ctx_out *b_ctx_out)
 {
     struct shash bridge_mappings = SHASH_INITIALIZER(&bridge_mappings);
-    add_ovs_bridge_mappings(b_ctx_in->ovs_table, b_ctx_in->bridge_table,
-                            &bridge_mappings);
+    bool mappings_initialized = false;
 
     struct tracked_datapath *t_dp;
     HMAP_FOR_EACH (t_dp, node, b_ctx_out->tracked_dp_bindings) {
@@ -2820,6 +2819,12 @@ handle_new_local_datapaths(struct binding_ctx_in *b_ctx_in,
             b_ctx_in->sbrec_port_binding_by_datapath) {
             enum en_lport_type lport_type = get_lport_type(pb);
             if (lport_type == LP_LOCALNET) {
+                if (!mappings_initialized) {
+                    add_ovs_bridge_mappings(b_ctx_in->ovs_table,
+                                            b_ctx_in->bridge_table,
+                                            &bridge_mappings);
+                    mappings_initialized = true;
+                }
                 consider_localnet_lport(pb, b_ctx_out);
                 update_ld_localnet_port(pb, &bridge_mappings,
                                         b_ctx_out->local_datapaths);
