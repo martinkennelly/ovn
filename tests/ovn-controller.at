@@ -4783,6 +4783,13 @@ AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" runtime_data],
 OVS_WAIT_UNTIL([as hv1 ovn-appctl -t ovn-controller ct-zone-list | grep -q ln1])
 CHECK_FLOWS_AFTER_RECOMPUTE([hv1], [hv1])
 
+# A patch interface with a former iface ID still has a binding to release.
+check as hv1 ovs-vsctl -- add-port br-phys patch-vif1 -- \
+    set Interface patch-vif1 type=patch options:peer=hv1-vif1 -- \
+    set Interface hv1-vif1 type=patch options:peer=patch-vif1 -- \
+    remove Interface hv1-vif1 external_ids iface-id
+wait_row_count Port_Binding 1 logical_port=lp1 'chassis=[[]]'
+
 OVN_CLEANUP([hv1])
 AT_CLEANUP
 ])
