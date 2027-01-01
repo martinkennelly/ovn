@@ -4751,37 +4751,60 @@ sim_add hv1
 as hv1
 check ovs-vsctl add-br br-phys
 ovn_attach n1 br-phys 192.168.0.1
-check ovs-vsctl set open . external-ids:ovn-bridge-mappings=physnet1:br-phys
 
 check ovn-nbctl ls-add ls1
 check ovn-nbctl lsp-add ls1 ln1 -- \
     lsp-set-type ln1 localnet -- \
     lsp-set-addresses ln1 unknown -- \
-    lsp-set-options ln1 network_name=physnet1
+    lsp-set-options ln1 network_name=physnet1 localnet_learn_fdb=true
 check ovn-nbctl lsp-add ls1 lp1 -- \
-    lsp-set-addresses lp1 "f0:00:00:00:00:01 10.0.0.1"
+    lsp-set-addresses lp1 "f0:00:00:00:00:01 10.0.0.1" unknown
 check ovn-nbctl --wait=hv sync
 
 # ls1 is not local yet.
 AT_CHECK([as hv1 ovn-appctl -t ovn-controller ct-zone-list | grep -c ln1], [1], [0
 ])
 
+dp=$(fetch_column Port_Binding datapath logical_port=lp1)
+dp_key=$(ovn-sbctl get Datapath_Binding "$dp" tunnel_key)
+port_key=$(fetch_column Port_Binding tunnel_key logical_port=lp1)
+fdb_mac=f0:00:00:00:00:01
+check_uuid ovn-sbctl create FDB mac='"f0:00:00:00:00:01"' \
+    dp_key="$dp_key" port_key="$port_key"
+check ovn-nbctl --wait=hv sync
+wait_row_count FDB 1 dp_key="$dp_key" port_key="$port_key"
+
 # Binding lp1 through the OVS interface makes ls1 local.  Its localnet port
-# must be handled as well, without a runtime_data recompute.
+# must be handled as well, without a runtime_data recompute. Set the bridge
+# mapping after checking FDB flows so a gateway ARP retry on the newly local
+# datapath cannot force a rebuild while we are checking the incremental result.
 check as hv1 ovn-appctl -t ovn-controller vlog/set inc_proc_eng:file:dbg
 controller_log=hv1/ovn-controller.log
 log_offset=$(wc -c < "$controller_log")
 check as hv1 ovs-vsctl -- add-port br-int hv1-vif1 -- \
     set interface hv1-vif1 external-ids:iface-id=lp1 ofport-request=1
 wait_for_ports_up lp1
-OVS_WAIT_UNTIL([test $(as hv1 ovs-vsctl get Interface \
-                patch-br-int-to-ln1 ofport) -gt 0])
 check ovn-nbctl --wait=hv sync
 
+dp_metadata=$(printf '0x%x' "$dp_key")
+OVS_WAIT_UNTIL([
+    as hv1 ovs-ofctl dump-flows br-int \
+        "table=OFTABLE_LOOKUP_FDB,metadata=$dp_metadata,reg10=0x8000/0x8000,dl_src=$fdb_mac" |
+        grep -q "reg10=0x8000/0x8000.*dl_src=$fdb_mac"
+], [
+    as hv1 ovs-ofctl dump-flows br-int table=OFTABLE_LOOKUP_FDB
+    ovn-sbctl list FDB
+])
 AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" runtime_data],
          [0], [])
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" lflow_output |
+          grep -x forced], [1], [])
 OVS_WAIT_UNTIL([as hv1 ovn-appctl -t ovn-controller ct-zone-list | grep -q ln1])
 CHECK_FLOWS_AFTER_RECOMPUTE([hv1], [hv1])
+
+check as hv1 ovs-vsctl set open . external-ids:ovn-bridge-mappings=physnet1:br-phys
+OVS_WAIT_UNTIL([test $(as hv1 ovs-vsctl get Interface \
+                patch-br-int-to-ln1 ofport) -gt 0])
 
 # A patch interface with a former iface ID still has a binding to release.
 check as hv1 ovs-vsctl -- add-port br-phys patch-vif1 -- \
@@ -4789,6 +4812,7 @@ check as hv1 ovs-vsctl -- add-port br-phys patch-vif1 -- \
     set Interface hv1-vif1 type=patch options:peer=patch-vif1 -- \
     remove Interface hv1-vif1 external_ids iface-id
 wait_row_count Port_Binding 1 logical_port=lp1 'chassis=[[]]'
+check ovn-nbctl --wait=hv ls-del ls1
 
 OVN_CLEANUP([hv1])
 AT_CLEANUP
