@@ -4642,6 +4642,71 @@ AT_CLEANUP
 ])
 
 OVN_FOR_EACH_NORTHD([
+AT_SETUP([ovn-controller - non_vif_data snapshot equality])
+AT_KEYWORDS([non_vif_data])
+OVN_RECOMPUTE_LOG
+ovn_start
+
+net_add n1
+sim_add hv1
+as hv1
+check ovs-vsctl add-br br-phys
+ovn_attach n1 br-phys 192.168.0.1 24 geneve
+check ovs-vsctl set Open_vSwitch . external_ids:ovn-enable-flow-based-tunnels=true
+check ovs-vsctl wait-until Interface ovn-geneve 'ofport>0'
+check ovn-nbctl --wait=hv sync
+check as hv1 ovn-appctl -t ovn-controller vlog/set inc_proc_eng:file:dbg
+controller_log=hv1/ovn-controller.log
+
+snapshot_states () {
+    tail -c "+$((log_offset + 1))" "$controller_log" |
+        sed -n 's/.*node: non_vif_data, .*new_state \([[^,]]*\), reason: recompute run() result\.$/\1/p'
+}
+
+# Trigger a fresh snapshot without changing its data. This re-allocates the
+# Geneve port name, while the unused VXLAN slot still has a NULL port name.
+log_offset=$(wc -c < "$controller_log")
+check as hv1 ovs-vsctl -- add-port br-int patch-snap-int -- \
+    set Interface patch-snap-int type=patch options:peer=patch-snap-phys -- \
+    add-port br-phys patch-snap-phys -- \
+    set Interface patch-snap-phys type=patch options:peer=patch-snap-int
+check as hv1 ovs-vsctl wait-until Interface patch-snap-int 'ofport>0'
+check ovn-nbctl --wait=hv sync
+AT_CHECK([snapshot_states | sort -u], [0], [Unchanged
+])
+
+# The flow tunnel ofport is a physical change. It must publish an update
+# without falling back through the logical node's non_vif_data handler.
+log_offset=$(wc -c < "$controller_log")
+check as hv1 ovs-vsctl set Interface ovn-geneve ofport_request=100
+check as hv1 ovs-vsctl wait-until Interface ovn-geneve ofport=100
+check ovn-nbctl --wait=hv sync
+AT_CHECK([snapshot_states | grep -x Updated], [0], [ignore])
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" lflow_output |
+          grep -x 'failed handler for input non_vif_data'], [1], [])
+
+# Untrack the flow tunnel but keep its OVS port. With no remote chassis and
+# no tracked flow tunnel, disabling flow-based tunnels changes just the flag.
+log_offset=$(wc -c < "$controller_log")
+check as hv1 ovs-vsctl -- remove Port ovn-geneve external_ids ovn-chassis-id -- \
+    set Interface ovn-geneve ofport_request=101
+check as hv1 ovs-vsctl wait-until Interface ovn-geneve ofport=101
+check ovn-nbctl --wait=hv sync
+AT_CHECK([snapshot_states | grep -x Updated], [0], [ignore])
+
+log_offset=$(wc -c < "$controller_log")
+check as hv1 ovs-vsctl set Open_vSwitch . external_ids:ovn-enable-flow-based-tunnels=false
+check ovn-nbctl --wait=hv sync
+AT_CHECK([snapshot_states | head -1], [0], [Updated
+])
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" lflow_output |
+          grep -x 'failed handler for input non_vif_data'], [1], [])
+
+OVN_CLEANUP([hv1])
+AT_CLEANUP
+])
+
+OVN_FOR_EACH_NORTHD([
 AT_SETUP([ovn-controller - I-P for non_vif_data patch ports])
 AT_KEYWORDS([non_vif_data])
 OVN_RECOMPUTE_LOG
