@@ -1491,6 +1491,7 @@ en_runtime_data_clear_tracked_data(void *data_)
     tracked_datapaths_destroy(&data->tracked_dp_bindings);
     hmap_init(&data->tracked_dp_bindings);
     data->local_lports_changed = false;
+    data->localnet_learn_fdb_changed = false;
     data->tracked = false;
 }
 
@@ -1844,6 +1845,15 @@ runtime_data_sb_ro_handler(const struct engine_context *eng_ctx,
     return result;
 }
 
+static void
+runtime_data_update_binding_flags(struct ed_type_runtime_data *rt_data,
+                                  const struct binding_ctx_out *b_ctx_out)
+{
+    rt_data->local_lports_changed |= b_ctx_out->local_lports_changed;
+    rt_data->localnet_learn_fdb = b_ctx_out->localnet_learn_fdb;
+    rt_data->localnet_learn_fdb_changed |= b_ctx_out->localnet_learn_fdb_changed;
+}
+
 static enum engine_input_handler_result
 runtime_data_ovs_interface_shadow_handler(const struct engine_context *eng_ctx,
                                           struct engine_node *node, void *data)
@@ -1851,7 +1861,6 @@ runtime_data_ovs_interface_shadow_handler(const struct engine_context *eng_ctx,
     struct ed_type_runtime_data *rt_data = data;
     struct binding_ctx_in b_ctx_in;
     struct binding_ctx_out b_ctx_out;
-    enum engine_input_handler_result result = EN_HANDLED_UNCHANGED;
     init_binding_ctx(node, rt_data, &b_ctx_in, &b_ctx_out, eng_ctx);
     rt_data->tracked = true;
     b_ctx_out.tracked_dp_bindings = &rt_data->tracked_dp_bindings;
@@ -1865,12 +1874,11 @@ runtime_data_ovs_interface_shadow_handler(const struct engine_context *eng_ctx,
         return EN_UNHANDLED;
     }
 
-    if (b_ctx_out.local_lports_changed) {
-        result = EN_HANDLED_UPDATED;
-        rt_data->local_lports_changed = b_ctx_out.local_lports_changed;
+    runtime_data_update_binding_flags(rt_data, &b_ctx_out);
+    if (b_ctx_out.local_lports_changed || b_ctx_out.localnet_learn_fdb_changed) {
+        return EN_HANDLED_UPDATED;
     }
-
-    return result;
+    return EN_HANDLED_UNCHANGED;
 }
 
 /* Returns true if the only change to the tracked 'ha_ch_grp' is an update
@@ -2013,9 +2021,7 @@ runtime_data_sb_port_binding_handler(const struct engine_context *eng_ctx,
         return EN_UNHANDLED;
     }
 
-    rt_data->local_lports_changed = b_ctx_out.local_lports_changed;
-    rt_data->localnet_learn_fdb = b_ctx_out.localnet_learn_fdb;
-    rt_data->localnet_learn_fdb_changed = b_ctx_out.localnet_learn_fdb_changed;
+    runtime_data_update_binding_flags(rt_data, &b_ctx_out);
     if (b_ctx_out.related_lports_changed ||
             b_ctx_out.non_vif_ports_changed ||
             b_ctx_out.local_lports_changed ||
