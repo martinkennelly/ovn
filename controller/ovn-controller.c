@@ -4034,7 +4034,11 @@ en_non_vif_data_run(const struct engine_context *eng_ctx OVS_UNUSED,
         ed_non_vif_data->tunnels_changed = tunnels_changed;
         ed_non_vif_data->use_flow_based_tunnels = use_flow_based_tunnels;
         simap_swap(&ed_non_vif_data->patch_ofports, &patch_ofports);
-        hmap_swap(&ed_non_vif_data->chassis_tunnels, &chassis_tunnels);
+        /* An equal map can enumerate a chassis's tunnels in a different
+         * order. Keep the tunnel selected by chassis-only lookups. */
+        if (tunnels_changed) {
+            hmap_swap(&ed_non_vif_data->chassis_tunnels, &chassis_tunnels);
+        }
         for (size_t i = 0; i < TUNNEL_TYPE_MAX; i++) {
             struct flow_based_tunnel tmp = ed_non_vif_data->flow_tunnels[i];
             ed_non_vif_data->flow_tunnels[i] = flow_tunnels[i];
