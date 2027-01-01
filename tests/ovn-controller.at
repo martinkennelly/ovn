@@ -4882,3 +4882,104 @@ check ovn-nbctl --wait=hv ls-del ls1
 OVN_CLEANUP([hv1])
 AT_CLEANUP
 ])
+
+OVN_FOR_EACH_NORTHD([
+AT_SETUP([ovn-controller - incremental FDB learning with mixed localnet options])
+AT_KEYWORDS([fdb])
+OVN_RECOMPUTE_LOG
+ovn_start
+
+net_add n1
+sim_add hv1
+as hv1
+check ovs-vsctl add-br br-phys
+ovn_attach n1 br-phys 192.168.0.1
+check ovs-vsctl set open . external_ids:ovn-bridge-mappings=physnet1:br-phys
+
+check ovn-nbctl ls-add ls1 -- ls-add ls2
+check ovn-nbctl lsp-add ls1 ln1 -- \
+    lsp-set-type ln1 localnet -- \
+    lsp-set-addresses ln1 unknown -- \
+    lsp-set-options ln1 network_name=physnet1 localnet_learn_fdb=true
+check ovn-nbctl lsp-add ls2 ln2 -- \
+    lsp-set-type ln2 localnet -- \
+    lsp-set-addresses ln2 unknown -- \
+    lsp-set-options ln2 network_name=physnet2 localnet_learn_fdb=false
+check ovn-nbctl lsp-add ls1 lp1 -- \
+    lsp-set-addresses lp1 "f0:00:00:00:00:01 10.0.0.1" unknown -- \
+    lsp-add ls1 lp2 -- \
+    lsp-set-addresses lp2 "f0:00:00:00:00:02 10.0.0.2" unknown -- \
+    lsp-add ls2 lp3 -- \
+    lsp-set-addresses lp3 "f0:00:00:00:00:03 10.1.0.1" unknown
+check ovn-nbctl --wait=hv sync
+
+check as hv1 ovs-vsctl -- add-port br-int vif1 -- \
+    set Interface vif1 external_ids:iface-id=lp1 -- \
+    add-port br-int vif2 -- \
+    set Interface vif2 external_ids:iface-id=lp2
+wait_for_ports_up lp1 lp2
+check as hv1 ovs-vsctl wait-until Interface patch-br-int-to-ln1 'ofport>0'
+check ovn-nbctl --wait=hv sync
+
+dp1=$(fetch_column Port_Binding datapath logical_port=lp1)
+dp1_key=$(ovn-sbctl get Datapath_Binding "$dp1" tunnel_key)
+dp2=$(fetch_column Port_Binding datapath logical_port=lp3)
+dp2_key=$(ovn-sbctl get Datapath_Binding "$dp2" tunnel_key)
+port1_key=$(fetch_column Port_Binding tunnel_key logical_port=lp1)
+port2_key=$(fetch_column Port_Binding tunnel_key logical_port=lp2)
+port3_key=$(fetch_column Port_Binding tunnel_key logical_port=lp3)
+
+dump_fdb_lookup () {
+    as hv1 ovs-ofctl dump-flows br-int \
+        "table=OFTABLE_LOOKUP_FDB,metadata=$(printf '0x%x' "$[]1"),dl_src=$[]2"
+}
+
+first_mac=f0:00:00:00:12:aa
+new_mac=f0:00:00:00:12:ab
+disabled_mac=f0:00:00:00:12:ac
+check_uuid ovn-sbctl create FDB mac="\"$first_mac\"" \
+    dp_key="$dp1_key" port_key="$port1_key"
+OVS_WAIT_UNTIL([dump_fdb_lookup "$dp1_key" "$first_mac" |
+                grep -q 'reg10=0x8000/0x8000'])
+
+check as hv1 ovn-appctl -t ovn-controller vlog/set inc_proc_eng:file:dbg
+controller_log=hv1/ovn-controller.log
+log_offset=$(wc -c < "$controller_log")
+
+# Make ls2 local after establishing the localnet lookup on ls1.
+check as hv1 ovs-vsctl -- add-port br-int vif3 -- \
+    set Interface vif3 external_ids:iface-id=lp3
+wait_for_ports_up lp3
+check ovn-nbctl --wait=hv sync
+OVS_WAIT_UNTIL([as hv1 ovn-appctl -t ovn-controller ct-zone-list | grep -q ln2])
+
+check_uuid ovn-sbctl create FDB mac="\"$new_mac\"" \
+    dp_key="$dp1_key" port_key="$port2_key"
+OVS_WAIT_UNTIL([dump_fdb_lookup "$dp1_key" "$new_mac" | grep -q reg14=])
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" runtime_data],
+         [0], [])
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" lflow_output],
+         [0], [])
+AT_CHECK([dump_fdb_lookup "$dp1_key" "$new_mac" |
+          tee new-fdb-flows | grep 'reg10=0x8000/0x8000'], [0], [ignore])
+AT_CAPTURE_FILE([new-fdb-flows])
+
+check_uuid ovn-sbctl create FDB mac="\"$disabled_mac\"" \
+    dp_key="$dp2_key" port_key="$port3_key"
+OVS_WAIT_UNTIL([dump_fdb_lookup "$dp2_key" "$disabled_mac" | grep -q reg14=])
+AT_CHECK([dump_fdb_lookup "$dp2_key" "$disabled_mac" |
+          grep 'reg10=0x8000/0x8000'], [1], [])
+
+# A full recompute must also generate the lookup from each datapath's option.
+check as hv1 ovn-appctl -t ovn-controller recompute
+check ovn-nbctl --wait=hv sync
+AT_CHECK([dump_fdb_lookup "$dp1_key" "$new_mac" |
+          grep 'reg10=0x8000/0x8000'], [0], [ignore])
+AT_CHECK([dump_fdb_lookup "$dp2_key" "$disabled_mac" | grep reg14=],
+         [0], [ignore])
+AT_CHECK([dump_fdb_lookup "$dp2_key" "$disabled_mac" |
+          grep 'reg10=0x8000/0x8000'], [1], [])
+
+OVN_CLEANUP([hv1])
+AT_CLEANUP
+])

@@ -20,6 +20,7 @@
 #include "include/openvswitch/shash.h"
 #include "lib/smap.h"
 #include "lib/simap.h"
+#include "lib/uuidset.h"
 
 /* OVN includes. */
 #include "lib/ovn-util.h"
@@ -56,6 +57,9 @@ struct local_datapath {
 
     /* The localnet port in this datapath, if any (at most one is allowed). */
     const struct sbrec_port_binding *localnet_port;
+
+    /* Learning-enabled localnet bindings, regardless of bridge mappings. */
+    struct uuidset localnet_fdb_learning_ports;
 
     /* The vtep port in this datapath, if any (at most one is allowed). */
     const struct sbrec_port_binding *vtep_port;
@@ -124,6 +128,7 @@ struct tracked_datapath {
     struct hmap_node node;
     const struct sbrec_datapath_binding *dp;
     enum en_tracked_resource_type tracked_type;
+    bool localnet_learn_fdb_changed;
     struct shash lports; /* shash of struct tracked_binding_lport. */
 };
 

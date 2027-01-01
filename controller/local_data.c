@@ -91,6 +91,7 @@ local_datapath_alloc(const struct sbrec_datapath_binding *dp)
     ld->datapath = dp;
     ld->is_switch = datapath_is_switch(dp);
     ld->is_transit_switch = datapath_is_transit_switch(dp);
+    uuidset_init(&ld->localnet_fdb_learning_ports);
     ld->peer_ports = VECTOR_EMPTY_INITIALIZER(struct peer_ports);
     shash_init(&ld->external_ports);
     shash_init(&ld->multichassis_ports);
@@ -129,6 +130,7 @@ local_datapath_destroy(struct local_datapath *ld)
     local_datapath_usage -= sizeof *ld;
     local_datapath_usage -= vector_memory_usage(&ld->peer_ports);
 
+    uuidset_destroy(&ld->localnet_fdb_learning_ports);
     vector_destroy(&ld->peer_ports);
     shash_destroy(&ld->external_ports);
     shash_destroy(&ld->multichassis_ports);

@@ -115,7 +115,6 @@ struct binding_ctx_out {
 
     struct sset *postponed_ports;
 
-    bool localnet_learn_fdb;
     bool localnet_learn_fdb_changed;
 
     /* Track if any tunnel OVS interface has been added, deleted or

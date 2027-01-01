@@ -2106,6 +2106,33 @@ consider_l3gw_lport(const struct sbrec_port_binding *pb,
 }
 
 static void
+update_localnet_fdb_learning(const struct sbrec_port_binding *pb,
+                             struct local_datapath *ld,
+                             struct binding_ctx_out *b_ctx_out,
+                             bool learn)
+{
+    struct uuidset *ports = &ld->localnet_fdb_learning_ports;
+    bool was_enabled = !uuidset_is_empty(ports);
+    if (learn) {
+        uuidset_insert(ports, &pb->header_.uuid);
+    } else if (was_enabled) {
+        uuidset_find_and_delete(ports, &pb->header_.uuid);
+    }
+
+    bool enabled = !uuidset_is_empty(ports);
+    if (enabled != was_enabled && b_ctx_out->tracked_dp_bindings) {
+        struct hmap *tracked = b_ctx_out->tracked_dp_bindings;
+        tracked_datapath_lport_add(pb, sbrec_port_binding_is_deleted(pb)
+                                   ? TRACKED_RESOURCE_REMOVED
+                                   : TRACKED_RESOURCE_UPDATED, tracked);
+        struct tracked_datapath *tdp =
+            tracked_datapath_find(tracked, pb->datapath);
+        tdp->localnet_learn_fdb_changed = true;
+        b_ctx_out->localnet_learn_fdb_changed = true;
+    }
+}
+
+static void
 consider_localnet_lport(const struct sbrec_port_binding *pb,
                         struct binding_ctx_out *b_ctx_out)
 {
@@ -2116,16 +2143,8 @@ consider_localnet_lport(const struct sbrec_port_binding *pb,
         return;
     }
 
-    bool pb_localnet_learn_fdb = smap_get_bool(&pb->options,
-                                               "localnet_learn_fdb", false);
-    if (pb_localnet_learn_fdb != b_ctx_out->localnet_learn_fdb) {
-        b_ctx_out->localnet_learn_fdb = pb_localnet_learn_fdb;
-        if (b_ctx_out->tracked_dp_bindings) {
-            b_ctx_out->localnet_learn_fdb_changed = true;
-            tracked_datapath_lport_add(pb, TRACKED_RESOURCE_UPDATED,
-                                       b_ctx_out->tracked_dp_bindings);
-        }
-    }
+    bool learn = smap_get_bool(&pb->options, "localnet_learn_fdb", false);
+    update_localnet_fdb_learning(pb, ld, b_ctx_out, learn);
 
     /* Add all localnet ports to local_ifaces so that we allocate ct zones
      * for them. */
@@ -2463,6 +2482,7 @@ remove_pb_from_local_datapath(const struct sbrec_port_binding *pb,
         !strcmp(pb->type, "l3gateway")) {
         remove_local_datapath_peer_port(pb, ld, b_ctx_out->local_datapaths);
     } else if (!strcmp(pb->type, "localnet")) {
+        update_localnet_fdb_learning(pb, ld, b_ctx_out, false);
         if (ld->localnet_port && !strcmp(ld->localnet_port->logical_port,
                                          pb->logical_port)) {
             ld->localnet_port = NULL;
@@ -3225,6 +3245,16 @@ handle_updated_port(struct binding_ctx_in *b_ctx_in,
                             "ipv6_ra_send_periodic");
 
     enum en_lport_type lport_type = get_lport_type(pb);
+
+    if (lport_type != LP_LOCALNET &&
+        sbrec_port_binding_is_updated(pb, SBREC_PORT_BINDING_COL_TYPE)) {
+        struct local_datapath *ld =
+            get_local_datapath(b_ctx_out->local_datapaths,
+                               pb->datapath->tunnel_key);
+        if (ld) {
+            update_localnet_fdb_learning(pb, ld, b_ctx_out, false);
+        }
+    }
 
     struct binding_lport *b_lport =
         binding_lport_find(&b_ctx_out->lbinding_data->lports,

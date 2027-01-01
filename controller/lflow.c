@@ -2014,11 +2014,10 @@ static void
 consider_fdb_flows(const struct sbrec_fdb *fdb,
                    const struct hmap *local_datapaths,
                    struct ovn_desired_flow_table *flow_table,
-                   struct ovsdb_idl_index *sbrec_port_binding_by_key,
-                   bool localnet_learn_fdb)
+                   struct ovsdb_idl_index *sbrec_port_binding_by_key)
 {
-    struct local_datapath *ld = get_local_datapath(local_datapaths,
-                                                   fdb->dp_key);
+    const struct local_datapath *ld =
+        get_local_datapath(local_datapaths, fdb->dp_key);
     if (!ld) {
         return;
     }
@@ -2055,7 +2054,7 @@ consider_fdb_flows(const struct sbrec_fdb *fdb,
                     fdb->header_.uuid.parts[0], &lookup_match, &ofpacts,
                     &fdb->header_.uuid);
 
-    if (is_vif && localnet_learn_fdb) {
+    if (is_vif && !uuidset_is_empty(&ld->localnet_fdb_learning_ports)) {
         struct match lookup_match_vif = MATCH_CATCHALL_INITIALIZER;
         match_set_metadata(&lookup_match_vif, htonll(fdb->dp_key));
         match_set_dl_src(&lookup_match_vif, mac);
@@ -2075,13 +2074,12 @@ static void
 add_fdb_flows(const struct sbrec_fdb_table *fdb_table,
               const struct hmap *local_datapaths,
               struct ovn_desired_flow_table *flow_table,
-              struct ovsdb_idl_index *sbrec_port_binding_by_key,
-              bool localnet_learn_fdb)
+              struct ovsdb_idl_index *sbrec_port_binding_by_key)
 {
     const struct sbrec_fdb *fdb;
     SBREC_FDB_TABLE_FOR_EACH (fdb, fdb_table) {
         consider_fdb_flows(fdb, local_datapaths, flow_table,
-                           sbrec_port_binding_by_key, localnet_learn_fdb);
+                           sbrec_port_binding_by_key);
     }
 }
 
@@ -2104,8 +2102,7 @@ lflow_run(struct lflow_ctx_in *l_ctx_in, struct lflow_ctx_out *l_ctx_out)
                          l_ctx_out->flow_table);
     add_fdb_flows(l_ctx_in->fdb_table, l_ctx_in->local_datapaths,
                   l_ctx_out->flow_table,
-                  l_ctx_in->sbrec_port_binding_by_key,
-                  l_ctx_in->localnet_learn_fdb);
+                  l_ctx_in->sbrec_port_binding_by_key);
     add_port_sec_flows(l_ctx_in->binding_lports, l_ctx_in->chassis,
                        l_ctx_out->flow_table);
 }
@@ -2134,6 +2131,28 @@ lflow_destroy(void)
     shash_destroy(&symtab);
     expr_symtab_destroy(&acl_ct_symtab);
     shash_destroy(&acl_ct_symtab);
+}
+
+void
+lflow_update_fdb_flows_for_datapath(const struct sbrec_datapath_binding *dp,
+                                    struct lflow_ctx_in *l_ctx_in,
+                                    struct lflow_ctx_out *l_ctx_out,
+                                    bool replace)
+{
+    struct sbrec_fdb *fdb_index_row =
+        sbrec_fdb_index_init_row(l_ctx_in->sbrec_fdb_by_dp_key);
+    sbrec_fdb_index_set_dp_key(fdb_index_row, dp->tunnel_key);
+    const struct sbrec_fdb *fdb;
+    SBREC_FDB_FOR_EACH_EQUAL (fdb, fdb_index_row,
+                              l_ctx_in->sbrec_fdb_by_dp_key) {
+        if (replace) {
+            ofctrl_remove_flows(l_ctx_out->flow_table, &fdb->header_.uuid);
+        }
+        consider_fdb_flows(fdb, l_ctx_in->local_datapaths,
+                           l_ctx_out->flow_table,
+                           l_ctx_in->sbrec_port_binding_by_key);
+    }
+    sbrec_fdb_index_destroy_row(fdb_index_row);
 }
 
 bool
@@ -2190,18 +2209,7 @@ lflow_add_flows_for_datapath(const struct sbrec_datapath_binding *dp,
     }
     sbrec_logical_flow_index_destroy_row(lf_row);
 
-    struct sbrec_fdb *fdb_index_row =
-        sbrec_fdb_index_init_row(l_ctx_in->sbrec_fdb_by_dp_key);
-    sbrec_fdb_index_set_dp_key(fdb_index_row, dp->tunnel_key);
-    const struct sbrec_fdb *fdb_row;
-    SBREC_FDB_FOR_EACH_EQUAL (fdb_row, fdb_index_row,
-                              l_ctx_in->sbrec_fdb_by_dp_key) {
-        consider_fdb_flows(fdb_row, l_ctx_in->local_datapaths,
-                           l_ctx_out->flow_table,
-                           l_ctx_in->sbrec_port_binding_by_key,
-                           l_ctx_in->localnet_learn_fdb);
-    }
-    sbrec_fdb_index_destroy_row(fdb_index_row);
+    lflow_update_fdb_flows_for_datapath(dp, l_ctx_in, l_ctx_out, false);
 
     struct sbrec_mac_binding *mb_index_row = sbrec_mac_binding_index_init_row(
         l_ctx_in->sbrec_mac_binding_by_datapath);
@@ -2289,15 +2297,6 @@ lflow_handle_flows_for_lport(const struct sbrec_port_binding *pb,
     if (pb->n_port_security && shash_find(l_ctx_in->binding_lports,
                                           pb->logical_port)) {
         consider_port_sec_flows(pb, l_ctx_out->flow_table);
-    }
-    if (l_ctx_in->localnet_learn_fdb_changed && l_ctx_in->localnet_learn_fdb) {
-        const struct sbrec_fdb *fdb;
-        SBREC_FDB_TABLE_FOR_EACH (fdb, l_ctx_in->fdb_table) {
-            consider_fdb_flows(fdb, l_ctx_in->local_datapaths,
-                               l_ctx_out->flow_table,
-                               l_ctx_in->sbrec_port_binding_by_key,
-                               l_ctx_in->localnet_learn_fdb);
-        }
     }
     return true;
 }
@@ -2416,8 +2415,7 @@ lflow_handle_changed_fdbs(struct lflow_ctx_in *l_ctx_in,
                  UUID_ARGS(&fdb->header_.uuid));
         consider_fdb_flows(fdb, l_ctx_in->local_datapaths,
                            l_ctx_out->flow_table,
-                           l_ctx_in->sbrec_port_binding_by_key,
-                           l_ctx_in->localnet_learn_fdb);
+                           l_ctx_in->sbrec_port_binding_by_key);
     }
 
     return true;

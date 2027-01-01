@@ -1397,7 +1397,6 @@ struct ed_type_runtime_data {
     /* Tracked data. See below for more details and comments. */
     bool tracked;
     bool local_lports_changed;
-    bool localnet_learn_fdb;
     bool localnet_learn_fdb_changed;
     struct hmap tracked_dp_bindings;
 
@@ -1630,7 +1629,6 @@ init_binding_ctx(struct engine_node *node,
     b_ctx_out->postponed_ports = rt_data->postponed_ports;
     b_ctx_out->tracked_dp_bindings = NULL;
     b_ctx_out->if_mgr = ctrl_ctx->if_mgr;
-    b_ctx_out->localnet_learn_fdb = rt_data->localnet_learn_fdb;
     b_ctx_out->localnet_learn_fdb_changed = false;
     b_ctx_out->tunnel_ifaces_changed = false;
 }
@@ -1770,7 +1768,6 @@ en_runtime_data_run(const struct engine_context *eng_ctx,
                                      &rt_data->active_ha_groups);
 
     binding_run(&b_ctx_in, &b_ctx_out);
-    rt_data->localnet_learn_fdb = b_ctx_out.localnet_learn_fdb;
 
     return EN_UPDATED;
 }
@@ -1850,7 +1847,6 @@ runtime_data_update_binding_flags(struct ed_type_runtime_data *rt_data,
                                   const struct binding_ctx_out *b_ctx_out)
 {
     rt_data->local_lports_changed |= b_ctx_out->local_lports_changed;
-    rt_data->localnet_learn_fdb = b_ctx_out->localnet_learn_fdb;
     rt_data->localnet_learn_fdb_changed |= b_ctx_out->localnet_learn_fdb_changed;
 }
 
@@ -4376,8 +4372,6 @@ init_lflow_ctx(struct engine_node *node,
     l_ctx_in->active_tunnels = &rt_data->active_tunnels;
     l_ctx_in->related_lport_ids = &rt_data->related_lports.lport_ids;
     l_ctx_in->binding_lports = &rt_data->lbinding_data.lports;
-    l_ctx_in->localnet_learn_fdb = rt_data->localnet_learn_fdb;
-    l_ctx_in->localnet_learn_fdb_changed = rt_data->localnet_learn_fdb_changed;
     l_ctx_in->chassis_tunnels = &non_vif_data->chassis_tunnels;
     l_ctx_in->nd_ra_opts = &fo->nd_ra_opts;
     l_ctx_in->dhcp_opts = &dhcp_opts->v4_opts;
@@ -4938,6 +4932,10 @@ lflow_output_runtime_data_handler(
                                               &l_ctx_out)) {
                 return EN_UNHANDLED;
             }
+        } else if (rt_data->localnet_learn_fdb_changed &&
+                   tdp->localnet_learn_fdb_changed) {
+            lflow_update_fdb_flows_for_datapath(tdp->dp, &l_ctx_in, &l_ctx_out,
+                                               true);
         }
         struct shash_node *shash_node;
         SHASH_FOR_EACH (shash_node, &tdp->lports) {
