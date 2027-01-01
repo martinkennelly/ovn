@@ -4644,6 +4644,7 @@ AT_CLEANUP
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([ovn-controller - I-P for non_vif_data patch ports])
 AT_KEYWORDS([non_vif_data])
+OVN_RECOMPUTE_LOG
 ovn_start
 
 net_add n1
@@ -4680,10 +4681,11 @@ AT_CHECK([as hv1 ovs-vsctl --bare --columns=name find Interface type=patch \
 ])
 
 check as hv1 ovn-appctl -t ovn-controller vlog/set inc_proc_eng:file:dbg
-check as hv1 ovn-appctl -t ovn-controller inc-engine/clear-stats
+controller_log=hv1/ovn-controller.log
 
 # Adding the localnet port creates a patch port in br-int of hv1.  This must
 # not recompute logical flows.
+log_offset=$(wc -c < "$controller_log")
 check ovn-nbctl --wait=hv lsp-add ls-ext ln-ext -- \
     lsp-set-type ln-ext localnet -- \
     lsp-set-addresses ln-ext unknown -- \
@@ -4692,28 +4694,29 @@ OVS_WAIT_UNTIL([test $(as hv1 ovs-vsctl get Interface \
                 patch-br-int-to-ln-ext ofport) -gt 0])
 check ovn-nbctl --wait=hv sync
 
-# Recomputes forced by an aborted engine run (e.g., ofctrl backlog) are not
-# related to the change being tested, so only the other reasons are counted.
-AT_CHECK([grep 'node: lflow_output, recompute' hv1/ovn-controller.log \
-          | grep -vc 'recompute .forced'], [1], [0
-])
-check test "$(as hv1 ovn-appctl -t ovn-controller \
-              inc-engine/show-stats non_vif_data recompute)" -gt 0
-check test "$(as hv1 ovn-appctl -t ovn-controller \
-              inc-engine/show-stats pflow_output recompute)" -gt 0
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" lflow_output |
+          grep -vx forced], [1], [])
+check test "$(ovn_recompute_reasons "$controller_log" "$log_offset" \
+              non_vif_data | grep -cvx forced)" -gt 0
+check test "$(ovn_recompute_reasons "$controller_log" "$log_offset" \
+              pflow_output | grep -cvx forced)" -gt 0
 # The flows computed incrementally must match the ones of a full recompute
 # (which is logged as "forced" and ignored by the checks below).
 CHECK_FLOWS_AFTER_RECOMPUTE([hv1], [hv1])
 
 # Removing it deletes the patch port, also without recomputing logical flows.
+log_offset=$(wc -c < "$controller_log")
 check ovn-nbctl --wait=hv lsp-del ln-ext
 OVS_WAIT_UNTIL([test -z "$(as hv1 ovs-vsctl --bare --columns=name find \
                 Interface name=patch-br-int-to-ln-ext)"])
 check ovn-nbctl --wait=hv sync
 
-AT_CHECK([grep 'node: lflow_output, recompute' hv1/ovn-controller.log \
-          | grep -vc 'recompute .forced'], [1], [0
-])
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" lflow_output |
+          grep -vx forced], [1], [])
+check test "$(ovn_recompute_reasons "$controller_log" "$log_offset" \
+              non_vif_data | grep -cvx forced)" -gt 0
+check test "$(ovn_recompute_reasons "$controller_log" "$log_offset" \
+              pflow_output | grep -cvx forced)" -gt 0
 CHECK_FLOWS_AFTER_RECOMPUTE([hv1], [hv1])
 
 # A tunnel ofport change modifies chassis_tunnels, which logical flows use
@@ -4722,13 +4725,15 @@ CHECK_FLOWS_AFTER_RECOMPUTE([hv1], [hv1])
 # would be reset by the change.
 tun=$(as hv1 ovs-vsctl --bare --columns=name find Interface \
       options:remote_ip=192.168.0.3)
+log_offset=$(wc -c < "$controller_log")
 check as hv1 ovs-vsctl set Interface $tun ofport_request=100
 OVS_WAIT_UNTIL([test $(as hv1 ovs-vsctl get Interface $tun ofport) -eq 100])
 check ovn-nbctl --wait=hv sync
 
-OVS_WAIT_UNTIL([grep -q \
-    'node: lflow_output, recompute (failed handler for input non_vif_data)' \
-    hv1/ovn-controller.log])
+OVS_WAIT_UNTIL([
+    ovn_recompute_reasons "$controller_log" "$log_offset" lflow_output |
+        grep -qx 'failed handler for input non_vif_data'
+])
 CHECK_FLOWS_AFTER_RECOMPUTE([hv1], [hv1])
 
 OVN_CLEANUP([hv1],[hv2],[hv3])
@@ -4738,6 +4743,7 @@ AT_CLEANUP
 OVN_FOR_EACH_NORTHD([
 AT_SETUP([ovn-controller - localnet of datapath made local by OVS interface])
 AT_KEYWORDS([non_vif_data])
+OVN_RECOMPUTE_LOG
 ovn_start
 
 net_add n1
@@ -4763,6 +4769,8 @@ AT_CHECK([as hv1 ovn-appctl -t ovn-controller ct-zone-list | grep -c ln1], [1], 
 # Binding lp1 through the OVS interface makes ls1 local.  Its localnet port
 # must be handled as well, without a runtime_data recompute.
 check as hv1 ovn-appctl -t ovn-controller vlog/set inc_proc_eng:file:dbg
+controller_log=hv1/ovn-controller.log
+log_offset=$(wc -c < "$controller_log")
 check as hv1 ovs-vsctl -- add-port br-int hv1-vif1 -- \
     set interface hv1-vif1 external-ids:iface-id=lp1 ofport-request=1
 wait_for_ports_up lp1
@@ -4770,9 +4778,8 @@ OVS_WAIT_UNTIL([test $(as hv1 ovs-vsctl get Interface \
                 patch-br-int-to-ln1 ofport) -gt 0])
 check ovn-nbctl --wait=hv sync
 
-AT_CHECK([grep 'runtime_data, recompute' hv1/ovn-controller.log \
-          | grep -vc 'recompute .forced'], [1], [0
-])
+AT_CHECK([ovn_recompute_reasons "$controller_log" "$log_offset" runtime_data],
+         [0], [])
 OVS_WAIT_UNTIL([as hv1 ovn-appctl -t ovn-controller ct-zone-list | grep -q ln1])
 CHECK_FLOWS_AFTER_RECOMPUTE([hv1], [hv1])
 

@@ -272,6 +272,18 @@ m4_define([OVN_CLEANUP_VSWITCH],[
     OVS_APP_EXIT_AND_WAIT([ovsdb-server])
 ])
 
+# OVN_RECOMPUTE_LOG
+#
+# Define a helper that prints the reasons for completed recomputes of a node
+# since a stimulus's log offset. Canceled attempts have no elapsed time.
+m4_define([OVN_RECOMPUTE_LOG], [
+ovn_recompute_reasons () {
+    local log=$[]1 offset=$[]2 node=$[]3
+    tail -c "+$((offset + 1))" "$log" |
+        sed -n "s/.*node: $node, recompute (\(.*\)) took [[0-9]][[0-9]]*ms$/\1/p"
+}
+])
+
 # DUMP_FLOWS(sbox, output_file)
 # Dump openflows to output_file for sbox
 m4_define([DUMP_FLOWS], [
